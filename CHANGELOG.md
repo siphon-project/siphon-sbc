@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Kubernetes deployment: a `Dockerfile` (distroless, non-root), a Helm chart in `deploy/helm/siphon-sbc`
+  (Deployment, migration hook Job, PodDisruptionBudget, NetworkPolicy, optional CloudNativePG cluster
+  or an external database) and `docs/deploy.md`. CI lints and renders the chart and builds the image.
+- `SIPHON_SBC_NODE_ID` overrides `node.id`, and then `node` may be left out of the file, so every
+  replica can share one ConfigMap and take its id from its pod name. A bad value is refused naming the
+  variable.
 - Workspace scaffold: the `siphon-sbc` binary, the API, the core storage crate and the pure routing
   crate, with CI (format, file size, clippy, tests against Postgres, docs, minimum Rust, cargo-deny,
   SBOM, repository hygiene, weekly advisories).

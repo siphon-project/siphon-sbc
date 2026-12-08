@@ -48,6 +48,12 @@ SIPHON_SBC_TEST_DATABASE_URL=postgresql://user:password@127.0.0.1:5432/postgres 
   cargo test --workspace --all-features
 ```
 
+## Deploying
+
+siphon-sbc runs on Kubernetes. The Helm chart in `deploy/helm/siphon-sbc` deploys the controller with a
+CloudNativePG database (the operator is a prerequisite) or an external Postgres, and the `Dockerfile`
+builds the image. See [docs/deploy.md](docs/deploy.md).
+
 ## Security
 
 Please report vulnerabilities privately; see [SECURITY.md](SECURITY.md).

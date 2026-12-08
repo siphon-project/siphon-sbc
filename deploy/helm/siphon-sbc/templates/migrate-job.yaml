@@ -1,0 +1,78 @@
+{{- if .Values.migration.enabled }}
+{{- /*
+  With a chart-managed database the Cluster does not exist yet on first install, so the Job runs after
+  the install (it waits for the database and its Secrets); on every upgrade it runs before the pods roll.
+  With an external database it runs before the install as well.
+*/ -}}
+{{- $events := ternary "post-install,pre-upgrade" "pre-install,pre-upgrade" .Values.postgres.cnpg.enabled }}
+{{- /* The ConfigMap is a hook of its own, so the Job reads the values of this release, not the last. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "siphon-sbc.fullname" . }}-migrate
+  labels:
+    {{- include "siphon-sbc.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": {{ $events }}
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+data:
+  config.yaml: |
+    {{- include "siphon-sbc.configYaml" . | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "siphon-sbc.fullname" . }}-migrate
+  labels:
+    {{- include "siphon-sbc.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": {{ $events }}
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migration.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "siphon-sbc.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "siphon-sbc.fullname" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "siphon-sbc.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "siphon-sbc.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["migrate", "--config", "/etc/siphon-sbc/config.yaml"]
+          env:
+            - name: SIPHON_SBC_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: RUST_LOG
+              value: {{ .Values.logLevel | quote }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "siphon-sbc.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/siphon-sbc
+              readOnly: true
+            {{- include "siphon-sbc.secretMounts" . | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "siphon-sbc.fullname" . }}-migrate
+        {{- include "siphon-sbc.secretVolumes" . | nindent 8 }}
+{{- end }}

@@ -1,0 +1,119 @@
+# Default values for siphon-sbc. Every key here is read by a template.
+
+# Pods of the controller. Each takes its node id from its own pod name, so any number share one ConfigMap.
+replicaCount: 2
+
+image:
+  # No registry is baked in: set the full repository, for example registry.example.com/siphon-sbc.
+  repository: siphon-sbc
+  # The chart's appVersion when empty.
+  tag: ""
+  # A digest (sha256:...) pins the image over the tag when set.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# RUST_LOG filter. Logs are JSON lines on stdout.
+logLevel: info
+
+http:
+  port: 8080
+
+config:
+  # Postgres connections the pool opens at most, per pod.
+  poolSize: 16
+
+postgres:
+  cnpg:
+    # Render a CloudNativePG Cluster and wire siphon-sbc to it. The CloudNativePG operator must already
+    # be installed in the cluster; this chart does not install it.
+    enabled: true
+    # Cluster name; its read-write Service is <name>-rw. Defaults to <release fullname>-db.
+    name: ""
+    instances: 3
+    storage:
+      size: 10Gi
+      # The cluster's default StorageClass when empty.
+      storageClass: ""
+    # Database and its owner, which CloudNativePG creates and keeps the credentials of in <name>-app.
+    database: app
+    owner: app
+    resources: {}
+  # Used when cnpg.enabled is false: a database the operator provides.
+  external:
+    # postgresql://user@host:5432/database?sslmode=require (the password is never in it).
+    url: ""
+    # Secret holding the password, mounted as a file.
+    passwordSecret:
+      name: ""
+      key: password
+    # Secret holding the PEM bundle the database certificate is verified against. The URL must then ask
+    # for sslmode=require. Without one the roots compiled into the binary are used.
+    caSecret:
+      name: ""
+      key: ca.crt
+
+migration:
+  # Run `siphon-sbc migrate` as a Helm hook before the pods roll. `serve` migrates on start too, under
+  # an advisory lock, so turning this off is safe, only less tidy.
+  enabled: true
+  # Seconds the Job may take in all before it is failed.
+  activeDeadlineSeconds: 600
+  backoffLimit: 3
+
+# Seconds a pod gets after SIGTERM to finish requests in flight.
+terminationGracePeriodSeconds: 30
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+topologySpread:
+  enabled: true
+  # Spread across nodes and across zones.
+  whenUnsatisfiable: ScheduleAnyway
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+serviceAccount:
+  # Annotations on the ServiceAccount, for example for a cloud workload identity.
+  annotations: {}
+
+service:
+  type: ClusterIP
+  port: 80
+
+networkPolicy:
+  enabled: true
+  ingress:
+    # NetworkPolicyPeer entries allowed to reach the HTTP port. Empty allows nothing. For example:
+    #   - namespaceSelector:
+    #       matchLabels:
+    #         kubernetes.io/metadata.name: ingress-nginx
+    from: []
+  egress:
+    dns:
+      # Where cluster DNS runs.
+      namespaceSelector:
+        kubernetes.io/metadata.name: kube-system
+      podSelector:
+        k8s-app: kube-dns
+    postgres:
+      port: 5432
+      # Peers of an external database (NetworkPolicyPeer entries, ipBlock included). Empty allows the
+      # port to any destination. CloudNativePG's own pods are allowed automatically.
+      to: []

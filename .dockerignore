@@ -1,0 +1,13 @@
+target
+**/target
+.git
+.github
+.worktrees
+worktrees
+deploy
+docs
+*.md
+.env
+.env.*
+*.local.yaml
+*.local.yml

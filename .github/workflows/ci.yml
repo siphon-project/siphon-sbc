@@ -261,10 +261,48 @@ jobs:
             siphon-sbc.spdx.json
             siphon-sbc.cdx.json
 
+  # The Helm chart, checked offline: lint, render with the default and the external-database values, and
+  # assert the security and availability fields of what renders (no cluster, no schema download).
+  chart:
+    name: helm chart
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # A checksum-verified release tarball, not the get-helm script: the digest below is the one
+      # get.helm.sh publishes for this exact file, so a changed download fails here.
+      - name: Install helm (pinned, checksum-verified)
+        run: |
+          version=v3.22.1
+          sha256=896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+          curl --fail --silent --show-error --location --output helm.tar.gz "https://get.helm.sh/helm-${version}-linux-amd64.tar.gz"
+          echo "${sha256}  helm.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/helm"
+          tar -xzf helm.tar.gz -C "$RUNNER_TEMP/helm" --strip-components=1 linux-amd64/helm
+          echo "$RUNNER_TEMP/helm" >> "$GITHUB_PATH"
+          rm helm.tar.gz
+      - run: helm lint deploy/helm/siphon-sbc
+      - run: helm lint deploy/helm/siphon-sbc -f deploy/helm/tests/external-postgres.values.yaml
+      - run: helm template ci deploy/helm/siphon-sbc > /dev/null
+      - run: helm template ci deploy/helm/siphon-sbc -f deploy/helm/tests/external-postgres.values.yaml > /dev/null
+      - name: PyYAML for the check
+        run: python3 -I -c 'import yaml' || sudo apt-get install --yes --no-install-recommends python3-yaml
+      - name: Assert the rendered manifests
+        run: python3 -I deploy/helm/tests/check_chart.py
+
+  # The image builds. Nothing is pushed: publishing is a release step, not a pull request's.
+  image:
+    name: container image
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: docker build --tag siphon-sbc:ci .
+      - name: The image starts
+        run: docker run --rm siphon-sbc:ci --version
+
   ci:
     name: CI passed
     if: always()
-    needs: [fmt, file-size, clippy, test, docs, minimum-rust, deny, sbom]
+    needs: [fmt, file-size, clippy, test, docs, minimum-rust, deny, sbom, chart, image]
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - name: All jobs succeeded
