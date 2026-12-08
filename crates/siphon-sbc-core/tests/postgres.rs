@@ -56,6 +56,11 @@ async fn the_shipped_list_is_contiguous_and_applies_once() {
         "a fresh database gets every migration"
     );
     assert_eq!(first.schema_version, latest_version());
+    assert_eq!(
+        versions,
+        [1, 2, 3],
+        "instances, tenancy and the audit log, in order"
+    );
     let second = migrate(&mut connection, MIGRATIONS)
         .await
         .expect("migrate again");
@@ -139,7 +144,10 @@ async fn everything_is_made_in_the_schema_and_nothing_in_public() {
                 .collect::<Vec<_>>()
         }
     };
-    assert_eq!(tables(SCHEMA).await, ["instances", "schema_migrations"]);
+    assert_eq!(
+        tables(SCHEMA).await,
+        ["audit_log", "instances", "schema_migrations", "tenants"]
+    );
     assert_eq!(
         tables("public").await,
         ["schema_migrations"],

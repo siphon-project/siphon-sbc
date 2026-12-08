@@ -226,7 +226,7 @@ pub async fn live(database: &Database) -> Result<Vec<Instance>> {
         .collect()
 }
 
-fn timestamp(what: &'static str, time: SystemTime) -> Result<jiff::Timestamp> {
+pub(crate) fn timestamp(what: &'static str, time: SystemTime) -> Result<jiff::Timestamp> {
     jiff::Timestamp::try_from(time).map_err(|error| Error::Corrupt {
         what,
         reason: error.to_string(),

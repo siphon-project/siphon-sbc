@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use crate::config::YamlError;
 use crate::db::DatabaseSetupError;
 use crate::migrate::MigrationError;
+use crate::scope::{Scope, TenantIdError};
+use crate::tenants::{NameError, SlugError};
 
 /// What went wrong in a core operation.
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +28,30 @@ pub enum Error {
     /// Something stored could not be read back. Never the caller's fault.
     #[error("stored {what} could not be read: {reason}")]
     Corrupt { what: &'static str, reason: String },
+    /// The scope the caller runs under may not do this.
+    #[error("{scope} may not {operation}")]
+    ScopeRefused {
+        operation: &'static str,
+        scope: Scope,
+    },
+    /// A tenant with this slug already exists.
+    #[error("a tenant with the slug {0:?} already exists")]
+    DuplicateSlug(String),
+    /// No tenant has this id or slug, as far as the caller's scope can see.
+    #[error("no tenant {0:?}")]
+    TenantNotFound(String),
+    /// A tenant slug that is not a lowercase DNS label.
+    #[error("invalid tenant slug: {0}")]
+    InvalidSlug(#[from] SlugError),
+    /// A tenant display name that cannot be used.
+    #[error("invalid tenant name: {0}")]
+    InvalidName(#[from] NameError),
+    /// A tenant id that is not a UUID.
+    #[error(transparent)]
+    InvalidTenantId(#[from] TenantIdError),
+    /// An audit action that is not a dotted verb. A bug in the caller, never a request's fault.
+    #[error("{0:?} is not an audit action (a dotted lowercase verb such as tenant.create)")]
+    InvalidAuditAction(String),
     /// The configuration file could not be read.
     #[error("cannot read {path}: {source}")]
     ConfigRead {

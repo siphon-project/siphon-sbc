@@ -147,8 +147,9 @@ jobs:
         run: cargo test --workspace --all-features --locked --no-fail-fast
         env:
           SIPHON_SBC_TEST_DATABASE_URL: postgresql://siphon_sbc:siphon-sbc-test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
-      # A gated suite that silently compiled to nothing reports "0 passed" and exits 0. Each crate's
-      # Postgres suite is run on its own here, so its output holds exactly one `test result:` line (cargo
+      # A gated suite that silently compiled to nothing reports "0 passed" and exits 0. Every suite gated on
+      # the `postgres-tests` feature is found by its gate line, not by its file name, so a new suite cannot
+      # slip past. Each is run on its own here, so its output holds exactly one `test result:` line (cargo
       # writes suite names to stderr and results to stdout, so in a combined log a result cannot be told
       # apart from its neighbours), and that line must name a non-zero count.
       - name: Every Postgres suite ran tests
@@ -157,15 +158,16 @@ jobs:
           SIPHON_SBC_TEST_DATABASE_URL: postgresql://siphon_sbc:siphon-sbc-test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
         run: |
           suites=0
-          for suite in $(git ls-files ':(glob)crates/*/tests/postgres.rs'); do
+          for suite in $(git grep -l -F '#![cfg(feature = "postgres-tests")]' -- ':(glob)crates/*/tests/*.rs'); do
             crate=$(basename "$(dirname "$(dirname "$suite")")")
-            output=$(cargo test -p "$crate" --test postgres --all-features --locked 2>/dev/null)
+            name=$(basename "$suite" .rs)
+            output=$(cargo test -p "$crate" --test "$name" --all-features --locked 2>/dev/null)
             passed=$(printf '%s\n' "$output" | awk '/^test result:/ {print $4}')
             if [ -z "$passed" ] || [ "$passed" -eq 0 ]; then
-              echo "::error::$crate's Postgres suite ran no tests (passed=${passed:-none})"
+              echo "::error::$crate's Postgres suite $name ran no tests (passed=${passed:-none})"
               exit 1
             fi
-            echo "ok: $crate's Postgres suite passed $passed tests"
+            echo "ok: $crate's Postgres suite $name passed $passed tests"
             suites=$((suites + 1))
           done
           if [ "$suites" -eq 0 ]; then

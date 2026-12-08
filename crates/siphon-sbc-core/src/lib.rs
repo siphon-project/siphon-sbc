@@ -9,8 +9,11 @@
 //! - [`migrate`]: embedded, numbered schema migrations with the two rolling-upgrade gates.
 //! - [`instances`]: the registry of running processes, which the migration gate and any view of the
 //!   running nodes read.
+//! - [`scope`], [`tenants`] and [`audit`]: tenancy. What a caller may see, the tenants themselves, and
+//!   the append-only log of every change to them.
 //! - [`error`]: the one error type.
 
+pub mod audit;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -18,5 +21,7 @@ pub mod instances;
 pub mod migrate;
 #[cfg(any(test, feature = "postgres-tests"))]
 pub mod random;
+pub mod scope;
+pub mod tenants;
 #[cfg(feature = "postgres-tests")]
 pub mod testing;
