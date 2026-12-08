@@ -1,0 +1,26 @@
+{{- if .Values.postgres.cnpg.enabled }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "siphon-sbc.cnpgName" . }}
+  labels:
+    {{- include "siphon-sbc.labels" . | nindent 4 }}
+  annotations:
+    # Uninstalling the chart must not delete the database.
+    helm.sh/resource-policy: keep
+spec:
+  instances: {{ .Values.postgres.cnpg.instances }}
+  storage:
+    size: {{ .Values.postgres.cnpg.storage.size }}
+    {{- with .Values.postgres.cnpg.storage.storageClass }}
+    storageClass: {{ . }}
+    {{- end }}
+  bootstrap:
+    initdb:
+      database: {{ .Values.postgres.cnpg.database }}
+      owner: {{ .Values.postgres.cnpg.owner }}
+  {{- with .Values.postgres.cnpg.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

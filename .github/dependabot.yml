@@ -34,3 +34,18 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+
+  # The Dockerfile's base images are pinned by digest; this keeps the digests current.
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    groups:
+      base-images:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

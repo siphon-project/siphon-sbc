@@ -1,0 +1,23 @@
+# An operator-provided database: no CloudNativePG Cluster is rendered.
+postgres:
+  cnpg:
+    enabled: false
+  external:
+    url: postgresql://siphon_sbc@db.example.com:5432/siphon_sbc?sslmode=require
+    passwordSecret:
+      name: sbc-db-credentials
+      key: pw
+    caSecret:
+      name: sbc-db-ca
+      key: root.pem
+networkPolicy:
+  ingress:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: gateway
+  egress:
+    postgres:
+      to:
+        - ipBlock:
+            cidr: 192.0.2.0/24

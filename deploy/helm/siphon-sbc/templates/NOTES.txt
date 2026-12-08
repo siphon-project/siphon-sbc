@@ -1,0 +1,5 @@
+siphon-sbc {{ .Chart.AppVersion }} installed as {{ include "siphon-sbc.fullname" . }}.
+{{- if .Values.postgres.cnpg.enabled }}
+Database: CloudNativePG cluster {{ include "siphon-sbc.cnpgName" . }} (the operator must be installed).
+{{- end }}
+Check the pods: kubectl rollout status deployment/{{ include "siphon-sbc.fullname" . }}

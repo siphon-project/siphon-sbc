@@ -4,6 +4,8 @@
 //! through the API. This is only what the process needs before it can reach the database. It is one
 //! YAML file, which is how a Kubernetes `ConfigMap` mounts it; secrets (the database password, the CA
 //! bundle) are never in it, only the paths of the files a `Secret` mounts.
+//!
+//! The environment variable `SIPHON_SBC_NODE_ID`, when set, replaces `node.id`.
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
@@ -20,6 +22,9 @@ pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr
 pub const DEFAULT_DATABASE_URL: &str = "postgresql://siphon_sbc@localhost:5432/siphon_sbc";
 /// How many Postgres connections the process keeps at most.
 pub const DEFAULT_POOL_SIZE: usize = 16;
+/// The environment variable that, when set, replaces `node.id`. In Kubernetes the chart sets it from
+/// the pod name, so every replica shares one `ConfigMap` and still has an id of its own.
+pub const NODE_ID_VARIABLE: &str = "SIPHON_SBC_NODE_ID";
 
 /// How the configuration file is parsed.
 ///
@@ -103,6 +108,19 @@ pub struct Config {
     pub node: NodeConfig,
 }
 
+/// The file as written: the same as [`Config`], except that the node may be left out when the
+/// environment names it ([`NODE_ID_VARIABLE`]).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileConfig {
+    #[serde(default)]
+    database: DatabaseConfig,
+    #[serde(default)]
+    http: HttpConfig,
+    #[serde(default)]
+    node: Option<NodeConfig>,
+}
+
 /// Where the HTTP server listens.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,22 +193,28 @@ fn default_pool_size() -> usize {
 }
 
 impl Config {
-    /// Read the configuration file at `path`.
+    /// Read the configuration file at `path`, with [`NODE_ID_VARIABLE`] from the process environment
+    /// overriding `node.id` when it is set.
     pub fn load(path: &Path) -> Result<Self> {
+        Self::load_with(path, |name| std::env::var(name).ok())
+    }
+
+    /// [`Config::load`] with the environment passed in as a lookup, so it can be tested without
+    /// touching the process environment.
+    pub fn load_with(path: &Path, environment: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|source| Error::ConfigRead {
             path: path.to_owned(),
             source,
         })?;
-        let config: Self = from_yaml(&text).map_err(|source| Error::ConfigFile {
+        let file: FileConfig = from_yaml(&text).map_err(|source| Error::ConfigFile {
             path: path.to_owned(),
             source,
         })?;
-        config.check()?;
-        Ok(config)
+        Self::assemble(file, &environment)
     }
 
-    /// Read the configuration from `text`: what [`Config::load`] does after reading the file. An error
-    /// names the key it is about.
+    /// Read the configuration from `text`: what [`Config::load`] does after reading the file, without
+    /// the environment. An error names the key it is about.
     ///
     /// ```
     /// use siphon_sbc_core::config::Config;
@@ -203,7 +227,34 @@ impl Config {
     /// # Ok::<(), siphon_sbc_core::error::Error>(())
     /// ```
     pub fn parse(text: &str) -> Result<Self> {
-        let config: Self = from_yaml(text).map_err(Error::ConfigParse)?;
+        Self::parse_with(text, |_| None)
+    }
+
+    /// [`Config::parse`] with an environment lookup: [`NODE_ID_VARIABLE`], when it returns a value,
+    /// replaces `node.id`, and then the file need not have a node at all.
+    pub fn parse_with(text: &str, environment: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let file: FileConfig = from_yaml(text).map_err(Error::ConfigParse)?;
+        Self::assemble(file, &environment)
+    }
+
+    fn assemble(file: FileConfig, environment: &dyn Fn(&str) -> Option<String>) -> Result<Self> {
+        let node = match environment(NODE_ID_VARIABLE) {
+            Some(value) => NodeConfig {
+                id: NodeId::parse(&value).map_err(|error| {
+                    Error::ConfigInvalid(format!("{NODE_ID_VARIABLE}: {error}"))
+                })?,
+            },
+            None => file.node.ok_or_else(|| {
+                Error::ConfigInvalid(format!(
+                    "node.id is required: set it in the file or in {NODE_ID_VARIABLE}"
+                ))
+            })?,
+        };
+        let config = Self {
+            database: file.database,
+            http: file.http,
+            node,
+        };
         config.check()?;
         Ok(config)
     }
@@ -348,5 +399,51 @@ mod tests {
         .expect("config");
         assert_eq!(config.database.url, "postgresql://a@db/a");
         assert_eq!(config.database.pool_size, 2);
+    }
+
+    #[test]
+    fn the_environment_overrides_the_node_id() {
+        let environment = |name: &str| (name == NODE_ID_VARIABLE).then(|| "sbc-pod-1".to_owned());
+        // Over a node in the file.
+        let config = Config::parse_with(MINIMAL, environment).expect("config");
+        assert_eq!(config.node.id.as_str(), "sbc-pod-1");
+        // And in place of one: the file need not name a node at all.
+        let config =
+            Config::parse_with("http:\n  listen: 0.0.0.0:9000\n", environment).expect("config");
+        assert_eq!(config.node.id.as_str(), "sbc-pod-1");
+        // Positive control: with the variable unset the file's node is read.
+        let config = Config::parse_with(MINIMAL, |_| None).expect("config");
+        assert_eq!(config.node.id.as_str(), "sbc-0");
+        // Negative: neither the file nor the environment has one.
+        let error =
+            Config::parse_with("http:\n  listen: 0.0.0.0:9000\n", |_| None).expect_err("no node");
+        assert!(error.to_string().contains("node.id"), "{error}");
+        assert!(error.to_string().contains(NODE_ID_VARIABLE), "{error}");
+    }
+
+    #[test]
+    fn a_bad_node_id_in_the_environment_is_refused_naming_the_variable() {
+        for bad in ["", "sbc ${POD}", "${HOSTNAME}"] {
+            let error = Config::parse_with(MINIMAL, |_| Some(bad.to_owned())).expect_err("refused");
+            assert!(matches!(error, Error::ConfigInvalid(_)), "{bad:?}: {error}");
+            assert!(
+                error.to_string().contains(NODE_ID_VARIABLE),
+                "{bad:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_reads_the_environment_through_its_lookup() {
+        let path = std::env::temp_dir().join(format!(
+            "siphon-sbc-config-env-{}.yaml",
+            crate::random::random_hex(6).expect("random")
+        ));
+        std::fs::write(&path, "http:\n  listen: 0.0.0.0:9000\n").expect("write");
+        let error = Config::load_with(&path, |_| None).expect_err("no node");
+        assert!(error.to_string().contains(NODE_ID_VARIABLE), "{error}");
+        let config = Config::load_with(&path, |_| Some("sbc-pod-2".to_owned())).expect("load");
+        assert_eq!(config.node.id.as_str(), "sbc-pod-2");
+        std::fs::remove_file(&path).expect("cleanup");
     }
 }
