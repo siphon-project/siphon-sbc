@@ -1,4 +1,9 @@
-# SIPhon SBC
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/siphon-sbc-header-reversed.png">
+    <img src="docs/assets/siphon-sbc-header.png" alt="SIPhon /sbc" width="100%">
+  </picture>
+</p>
 
 A multi-tenant session border controller for carriers and hosted-SBC providers, built on
 [siphon-sip](https://github.com/siphon-project/siphon-sip) (signalling) and
