@@ -4,12 +4,20 @@
 //! siphon-sbc serve --config <path>         run the controller and its API
 //! siphon-sbc migrate --config <path>       bring the database schema up to this release, then exit
 //! siphon-sbc check-config --config <path>  read and validate the configuration, then exit
+//! siphon-sbc tenant create --config <path> --slug <slug> --name <name>
+//! siphon-sbc tenant list --config <path>
+//! siphon-sbc tenant suspend --config <path> <slug>
+//! siphon-sbc tenant activate --config <path> <slug>
 //! siphon-sbc --version
 //! ```
 //!
 //! `serve` migrates on start as well. Migrations run under an advisory lock and refuse to apply what
 //! a still-running older release could not run against, so replicas starting together are safe;
 //! `migrate` exists so a deployment can run the step on its own, before any replica starts.
+//!
+//! The `tenant` commands run as the command line itself ([`Actor::Cli`]) in the platform scope: they
+//! print one line per result, write an audit entry with every change, and exit non-zero with the
+//! error on standard error otherwise. They need a migrated database and say so when it is not.
 
 mod command;
 
@@ -18,10 +26,13 @@ use std::time::Duration;
 
 use command::{Command, ParseError};
 use siphon_sbc_api::{AppState, router};
+use siphon_sbc_core::audit::Actor;
 use siphon_sbc_core::config::Config;
 use siphon_sbc_core::db::Database;
 use siphon_sbc_core::instances::{self, HEARTBEAT_EVERY, Registration};
-use siphon_sbc_core::migrate::{MIGRATIONS, latest_version, migrate};
+use siphon_sbc_core::migrate::{MIGRATIONS, latest_version, migrate, schema_version};
+use siphon_sbc_core::scope::Scope;
+use siphon_sbc_core::tenants::{self, StatusChange, TenantName, TenantSlug};
 use tracing_subscriber::EnvFilter;
 
 /// This build's release, recorded in the instance registry.
@@ -46,6 +57,10 @@ enum RunError {
     },
     #[error("the HTTP server failed: {0}")]
     Serve(std::io::Error),
+    #[error(
+        "the database is at schema {found}, this release needs {needed}: run `siphon-sbc migrate` first"
+    )]
+    NotMigrated { found: i32, needed: i32 },
 }
 
 fn main() -> ExitCode {
@@ -76,9 +91,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let administrative = command.is_tenant_command();
     match runtime.block_on(run(command)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            if administrative {
+                eprintln!("siphon-sbc: {error}");
+            }
             tracing::error!(%error, "siphon-sbc stopped");
             ExitCode::FAILURE
         }
@@ -111,6 +130,44 @@ async fn run(command: Command) -> Result<(), RunError> {
             apply_migrations(&database).await
         }
         Command::Serve { config } => serve(&Config::load(&config)?).await,
+        Command::TenantCreate { config, slug, name } => {
+            let slug = TenantSlug::parse(&slug).map_err(siphon_sbc_core::error::Error::from)?;
+            let name = TenantName::parse(&name).map_err(siphon_sbc_core::error::Error::from)?;
+            let database = migrated_database(&config).await?;
+            let tenant =
+                tenants::create(&database, &Scope::Platform, &Actor::Cli, &slug, &name).await?;
+            println!(
+                "created tenant {} ({}) {}",
+                tenant.slug, tenant.id, tenant.name
+            );
+            Ok(())
+        }
+        Command::TenantList { config } => {
+            let database = migrated_database(&config).await?;
+            let all = tenants::list(&database, &Scope::Platform).await?;
+            for tenant in &all {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    tenant.slug, tenant.status, tenant.id, tenant.name
+                );
+            }
+            println!("{} tenants", all.len());
+            Ok(())
+        }
+        Command::TenantSuspend { config, slug } => {
+            let slug = TenantSlug::parse(&slug).map_err(siphon_sbc_core::error::Error::from)?;
+            let database = migrated_database(&config).await?;
+            let change = tenants::suspend(&database, &Scope::Platform, &Actor::Cli, &slug).await?;
+            println!("{}", describe(&change, "suspended"));
+            Ok(())
+        }
+        Command::TenantActivate { config, slug } => {
+            let slug = TenantSlug::parse(&slug).map_err(siphon_sbc_core::error::Error::from)?;
+            let database = migrated_database(&config).await?;
+            let change = tenants::activate(&database, &Scope::Platform, &Actor::Cli, &slug).await?;
+            println!("{}", describe(&change, "active"));
+            Ok(())
+        }
         // Answered in main before the runtime starts.
         Command::Version => Ok(()),
     }
@@ -120,6 +177,43 @@ async fn connect(config: &Config) -> Result<Database, RunError> {
     let database = Database::new(&config.database)?;
     database.wait_until_reachable(DATABASE_ATTEMPTS).await?;
     Ok(database)
+}
+
+/// A pool for the tenant commands, once the database answers and has this release's schema: they do
+/// not migrate, so a database that was never migrated is reported, not half-used.
+async fn migrated_database(config: &std::path::Path) -> Result<Database, RunError> {
+    let config = Config::load(config)?;
+    let database = connect(&config).await?;
+    let connection = database.get().await?;
+    let found = schema_version(&*connection)
+        .await
+        .map_err(siphon_sbc_core::error::Error::from)?;
+    drop(connection);
+    let needed = latest_version();
+    if found < needed {
+        return Err(RunError::NotMigrated { found, needed });
+    }
+    Ok(database)
+}
+
+/// The result line of a status change: what happened, or that there was nothing to do.
+fn describe(change: &StatusChange, now: &str) -> String {
+    let word = if now == "active" {
+        "activated"
+    } else {
+        "suspended"
+    };
+    if change.changed {
+        format!(
+            "{word} tenant {} ({})",
+            change.tenant.slug, change.tenant.id
+        )
+    } else {
+        format!(
+            "tenant {} is already {now}; nothing changed",
+            change.tenant.slug
+        )
+    }
 }
 
 async fn apply_migrations(database: &Database) -> Result<(), RunError> {

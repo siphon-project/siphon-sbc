@@ -51,6 +51,20 @@ pub const MIGRATIONS: &[Migration] = &[
         compatible_from: 1,
         sql: include_str!("../migrations/0001_instances.sql"),
     },
+    // Both of the next two only add, so a release from before them keeps working: `compatible_from`
+    // stays at 1 until a migration removes or changes something an older release still uses.
+    Migration {
+        version: 2,
+        name: "tenancy",
+        compatible_from: 1,
+        sql: include_str!("../migrations/0002_tenancy.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "audit_log",
+        compatible_from: 1,
+        sql: include_str!("../migrations/0003_audit_log.sql"),
+    },
 ];
 
 /// The Postgres schema every table, view and sequence of siphon-sbc is in. Connections have it as their
@@ -339,9 +353,17 @@ mod tests {
             latest_version(),
             i32::try_from(MIGRATIONS.len()).expect("fits")
         );
-        assert_eq!(MIGRATIONS.len(), 1);
-        assert_eq!(MIGRATIONS[0].name, "instances");
+        let names: Vec<&str> = MIGRATIONS.iter().map(|migration| migration.name).collect();
+        assert_eq!(names, ["instances", "tenancy", "audit_log"]);
         assert!(MIGRATIONS[0].sql.contains("CREATE TABLE instances"));
+        assert!(MIGRATIONS[1].sql.contains("CREATE TABLE tenants"));
+        assert!(MIGRATIONS[2].sql.contains("CREATE TABLE audit_log"));
+        // Each of the three only adds, so a release from before any of them still runs.
+        assert!(
+            MIGRATIONS
+                .iter()
+                .all(|migration| migration.compatible_from == 1)
+        );
     }
 
     #[test]
