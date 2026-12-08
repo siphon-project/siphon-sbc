@@ -1,0 +1,31 @@
+name: Security audit
+
+# RustSec advisories are time-varying: a new advisory can land against an unchanged dependency, so
+# this runs on a schedule (and whenever the dependency set changes) instead of gating every PR.
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  push:
+    branches: [main]
+    paths:
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: cargo-deny advisories
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install cargo-deny (pinned)
+        run: cargo install cargo-deny --version 0.19.9 --locked
+      - name: Check advisories
+        run: cargo deny --all-features check --config deny.toml advisories

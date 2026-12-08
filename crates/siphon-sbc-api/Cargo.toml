@@ -1,0 +1,27 @@
+[package]
+name = "siphon-sbc-api"
+description = "The HTTP API of siphon-sbc and the seams siphon-sip calls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Router tests against a real Postgres, found through SIPHON_SBC_TEST_DATABASE_URL.
+postgres-tests = ["siphon-sbc-core/postgres-tests"]
+
+[dependencies]
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+siphon-sbc-core = { path = "../siphon-sbc-core" }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tower.workspace = true

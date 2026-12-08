@@ -1,0 +1,34 @@
+[package]
+name = "siphon-sbc-core"
+description = "Configuration, domain and Postgres storage for siphon-sbc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Integration tests against a real Postgres, found through SIPHON_SBC_TEST_DATABASE_URL. Off by
+# default so a plain `cargo test` needs nothing running; CI enables it with --all-features and a
+# Postgres service container.
+postgres-tests = []
+
+[dependencies]
+jiff.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_path_to_error.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tokio-postgres.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,57 @@
+# cargo-deny: dependency-graph security, license and source policy for siphon-sbc.
+# Local: `cargo deny --all-features check`.
+# CI: bans, licenses and sources gate every PR (ci.yml); RustSec advisories run on a schedule and
+# whenever the dependency set changes (audit.yml), so a new advisory against unchanged code never
+# turns an unrelated PR red.
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Evaluate the graph for the Linux targets images are built for.
+targets = [
+    { triple = "x86_64-unknown-linux-gnu" },
+    { triple = "aarch64-unknown-linux-gnu" },
+]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+# The workspace crates depend on each other by path; they are never published, so a path
+# dependency without a version is not a wildcard anyone resolves from a registry.
+allow-wildcard-paths = true
+
+[licenses]
+# siphon-sbc is MIT; dependencies stay OSI-permissive. Same allow-list as siphon-sip.
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+    "MPL-2.0",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+
+[licenses.private]
+# The workspace crates are `publish = false`; they are ours and carry the repository licence.
+ignore = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

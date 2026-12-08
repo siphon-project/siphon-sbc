@@ -1,0 +1,30 @@
+# Rust
+/target
+**/target
+**/*.rs.bk
+
+# Frontend build output and dependencies. The built bundle is embedded into the binary at compile
+# time and is never committed.
+/web/node_modules
+/web/dist
+
+# Editor scratch, never committed.
+*.plan
+plans/
+# Scratch git worktrees checked out at the repo root. A stray `git add -A` would otherwise commit a
+# whole second copy of the tree.
+/.worktrees/
+/worktrees/
+
+# Local credentials, never committed. The `.env.*` glob is the point: a bare `.env` line leaves
+# editor and hand-rolled backups (.env.save, .env.bak-*) tracked. `.env.example` is the template that is.
+.env
+.env.*
+!.env.example
+# Local overrides of shipped configuration and Helm values, which carry real hosts and credentials.
+*.local.yaml
+*.local.yml
+*.local.values.yaml
+
+# Change requests for sibling repositories. Drafted here, filed there, never committed here.
+/docs/upstream/

@@ -1,0 +1,21 @@
+[package]
+name = "siphon-sbc"
+description = "siphon-sbc: the controller, API and console of a SIPhon session border controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+siphon-sbc-api = { path = "../siphon-sbc-api" }
+siphon-sbc-core = { path = "../siphon-sbc-core" }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

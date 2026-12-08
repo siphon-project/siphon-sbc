@@ -1,0 +1,36 @@
+# Dependabot: weekly, grouped to keep PR noise low (the same shape as siphon-sip and siphon-rtp).
+#
+# Majors are never offered: a major bump is the owner's decision, made by hand. Minor and patch updates
+# are grouped into one PR per ecosystem.
+#
+# A dependency bump is a security decision here, not a convenience: every PR it opens is a proposal to
+# read, never one to merge on green CI alone. Crates wait out a 7-day cooldown before they are offered,
+# because a compromised release is usually yanked within days. Actions are pinned to full commit SHAs (a
+# tag can be moved under us, a SHA cannot); an action bump PR changes the SHA, so read the action's diff
+# between the two SHAs, not just CI.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-minor-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

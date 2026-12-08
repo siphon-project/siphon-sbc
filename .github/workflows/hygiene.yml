@@ -1,0 +1,107 @@
+name: repo hygiene
+
+# Fails when a tracked file contains a word from the project's deny list: names that are kept out of the
+# tree on purpose. The list itself is not in the repository: it is the HYGIENE_DENY_WORDS secret, one
+# word per line, so this public file names none of the words it forbids and the runner masks them in logs.
+#
+# A pull request from a fork gets no secrets, so it skips the scan with a notice; the push to main that
+# merges it runs the scan. Anywhere else an empty list is an error, not a pass, because a scan with
+# nothing to look for passes every tree and looks exactly like a clean one.
+#
+# The one exception is the README's sponsors section, see the scan below.
+#
+# `git grep` reads tracked file contents only. Commit messages and pull-request text are not scanned.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deny-list:
+    name: no words from the deny list
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Scan tracked files
+        env:
+          DENY_WORDS: ${{ secrets.HYGIENE_DENY_WORDS }}
+          FROM_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+        run: |
+          if [ -z "$DENY_WORDS" ]; then
+            if [ "$FROM_FORK" = "true" ]; then
+              echo "::notice::pull request from a fork: no deny list available, the scan runs on main after merge"
+              exit 0
+            fi
+            echo "::error::HYGIENE_DENY_WORDS is empty or missing; the scan would pass every tree"
+            exit 1
+          fi
+          pattern=$(printf '%s\n' "$DENY_WORDS" | grep -v '^[[:space:]]*$' | paste -sd '|')
+          count=$(printf '%s\n' "$DENY_WORDS" | grep -cv '^[[:space:]]*$')
+          # The pattern is checked both ways round before it is trusted: it must match each listed word,
+          # and it must not match ordinary prose (an empty entry would make it match everything).
+          while IFS= read -r word; do
+            [ -z "$word" ] && continue
+            if ! printf 'a file mentioning %s\n' "$word" | grep -qiE "$pattern"; then
+              echo "::error::the deny-list pattern does not match one of its own words; the list is malformed"
+              exit 1
+            fi
+          done <<< "$DENY_WORDS"
+          if printf 'carriers, peers, rate decks, routing plans and call records\n' | grep -qiE "$pattern"; then
+            echo "::error::the deny-list pattern matches ordinary text; the list is malformed"
+            exit 1
+          fi
+          if git grep -nIiE "$pattern" -- . ':!README.md'; then
+            echo "::error::a tracked file contains a word from the deny list; reword it"
+            exit 1
+          fi
+          # A sponsor may be named in the README's sponsors section, between the two markers, and nowhere
+          # else. The rest of the README is scanned with that section blanked, so line numbers still match.
+          if [ "$(grep -cxF '<!-- sponsors:start -->' README.md)" != 1 ] || [ "$(grep -cxF '<!-- sponsors:end -->' README.md)" != 1 ]; then
+            echo "::error::README.md must hold exactly one sponsors:start and one sponsors:end marker"
+            exit 1
+          fi
+          if awk '$0 == "<!-- sponsors:start -->" {inside = 1} {print inside ? "" : $0} $0 == "<!-- sponsors:end -->" {inside = 0}' README.md | grep -niE "$pattern"; then
+            echo "::error::README.md contains a word from the deny list outside its sponsors section; reword it"
+            exit 1
+          fi
+          echo "clean: no tracked file contains any of the $count listed words"
+
+  # Guards against a local, gitignored tool or editor scratch reference slipping into a tracked file (siphon-rtp's
+  # no-stray-local-refs). The search patterns are assembled from fragments at run time so this file contains
+  # none of the literal tokens it forbids. The `.gitignore` and `.dockerignore` list those directories on
+  # purpose to keep them out of the tree, so they are excluded from the scan. The name of a language-model
+  # provider is left out of the pattern: it is a kind of speech and language provider this product serves.
+  no-stray-local-refs:
+    name: no stray local-tooling references
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Scan tracked files
+        run: |
+          p1='cl''aude'; p2='sub''agent'; p3='project mem''ory'
+          if git grep -nIiE "$p1|$p2|$p3" -- . ':!.gitignore' ':!.dockerignore'; then
+            echo "::error::a tracked file references local tooling that must stay out of the public repo; reword it"
+            exit 1
+          fi
+          echo "clean: no stray local-tooling references"
+
+  # Every action is pinned to a full commit SHA, with the tag it stands for in a trailing comment: a tag can be
+  # moved under us, a SHA cannot, and the release workflow runs these with registry push rights. A local
+  # action (`./`) is in this repository and needs no pin.
+  pinned-actions:
+    name: actions pinned by SHA
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Every uses is a full commit SHA
+        run: |
+          if git grep -nE '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]' -- .github | grep -vE 'uses:[[:space:]]+(\./|[^@[:space:]]+@[0-9a-f]{40}([[:space:]]|$))'; then
+            echo "::error::an action is not pinned to a full commit SHA"
+            exit 1
+          fi
+          echo "clean: every action is pinned to a commit SHA"

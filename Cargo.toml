@@ -1,0 +1,65 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/siphon-sbc",
+    "crates/siphon-sbc-api",
+    "crates/siphon-sbc-core",
+    "crates/siphon-sbc-routing",
+]
+
+[workspace.dependencies]
+# Adding a crate here is a security decision (docs/supply-chain.md): each one is either already in
+# siphon-sip's dependency graph or approved with a reason written beside it.
+#
+# jiff evaluates time bands and calendars. No default features means no system time zone lookup (a
+# tenant's zone is configuration, never ambient), and the zone database is bundled so a distroless image
+# evaluates schedules without /usr/share/zoneinfo.
+# serde-saphyr reads and writes YAML (siphon-sip's YAML library). It and its parser forbid unsafe code.
+# serde_path_to_error names the key a configuration error is about; axum's `json` feature already
+# compiles it in.
+# tokio-rustls and webpki-roots carry TLS to Postgres (`sslmode=require`, verified like libpq's
+# verify-full), over the ring below, so one cryptography implementation serves the whole binary.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio", "tracing"] }
+jiff = { version = "0.2.35", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
+ring = "0.17.14"
+serde = { version = "1.0.229", features = ["derive"] }
+serde-saphyr = { version = "2.0.0", default-features = false, features = ["deserialize", "serialize"] }
+serde_json = "1.0.151"
+serde_path_to_error = "0.1.20"
+thiserror = "2.0.20"
+tokio = { version = "1.53.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-postgres = "0.7.18"
+tokio-rustls = { version = "0.26.5", default-features = false, features = ["ring", "tls12"] }
+tower = { version = "0.5.3", features = ["util"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["ansi", "env-filter", "fmt", "json", "std"] }
+webpki-roots = "0.26.11"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# The floor the locked dependency graph needs, the same as siphon-sip and siphon-rtp. The `minimum rust`
+# CI job builds with exactly this version.
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/siphon-project/siphon-sbc"
+publish = false
+
+# House rules enforced by the compiler rather than by review:
+# - no `.unwrap()` / `.expect()` outside tests (clippy.toml allows them in `#[cfg(test)]`),
+# - no `unsafe` anywhere in this workspace. Nothing the controller does needs it; the code that
+#   legitimately does (transport, codecs) lives in siphon-sip and siphon-rtp.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+# Off by default (pedantic). The threshold is in clippy.toml. A function past it carries an
+# `#[allow(clippy::too_many_lines)]` naming why, and CI pins how many there are so the count only falls.
+too_many_lines = "warn"
+
+# ring unoptimised in a debug build makes every hash in the Postgres-backed tests cost seconds. Optimise
+# ring alone; the code under test stays a debug build.
+[profile.dev.package.ring]
+opt-level = 3

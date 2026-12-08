@@ -1,0 +1,275 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Only the latest commit on a ref matters: cancel superseded in-flight runs.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+# Where the jobs run is the repository variable CI_RUNS_ON (Settings, Secrets and variables, Actions,
+# Variables), read as JSON by every job's `runs-on`:
+#   unset                      GitHub-hosted runners, "ubuntu-latest"
+#   "ubuntu-latest"            GitHub-hosted runners (the value is a JSON string, quotes included)
+# The repository is public: a pull request from a fork runs these jobs, so CI_RUNS_ON never names a
+# self-hosted runner.
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  # A source file may hold at most 1500 production lines: the lines above its last `#[cfg(test)]`, so
+  # inline tests never count against it, and none at all for a test module in its own file (`tests.rs`,
+  # `*_tests.rs`). Same gate as siphon-sip and siphon-rtp. A file that has to pass it goes on an allowlist
+  # here at its current size, with the reason, and may shrink but not grow.
+  #
+  # Also pins how many functions carry `#[allow(clippy::too_many_lines)]`: the lint is on, so the easy way
+  # past it is another allow, which is how a lint ends up enabled and meaningless.
+  file-size:
+    name: file size
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check production lines per source file
+        run: |
+          threshold=1500
+          # path  max production lines  # why
+          allowlist='
+          '
+          status=0
+          checked=0
+          while IFS= read -r file; do
+            case "$file" in
+              */tests.rs | *_tests.rs) continue ;;
+            esac
+            checked=$((checked + 1))
+            production=$(awk '/^[[:space:]]*#!?\[cfg\(test\)\]/ {cut = NR - 1; seen = 1} END {print (seen ? cut : NR)}' "$file")
+            limit=$(printf '%s\n' "$allowlist" | awk -v path="$file" '$1 == path {print $2}')
+            if [ -n "$limit" ]; then
+              if [ "$production" -gt "$limit" ]; then
+                echo "::error file=$file::$production production lines against an allowlist entry of $limit; split the file, or raise the entry and say why in the diff"
+                status=1
+              elif [ "$production" -le "$threshold" ]; then
+                echo "::error file=$file::$production production lines is within the $threshold limit; remove its allowlist entry"
+                status=1
+              fi
+            elif [ "$production" -gt "$threshold" ]; then
+              echo "::error file=$file::$production production lines, over the $threshold limit; split the file"
+              status=1
+            fi
+          done < <(git ls-files ':(glob)crates/**/src/**/*.rs')
+          if [ "$checked" -eq 0 ]; then
+            echo "::error::no source files were checked; the file list is wrong"
+            exit 1
+          fi
+          while read -r path _; do
+            if [ -n "$path" ] && [ ! -f "$path" ]; then
+              echo "::error::allowlist entry $path names a file that no longer exists; remove it"
+              status=1
+            fi
+          done <<< "$allowlist"
+          if [ "$status" -eq 0 ]; then
+            echo "clean: $checked production source files within their size limit"
+          fi
+          exit "$status"
+      - name: Pin the too_many_lines allows
+        run: |
+          budget=0
+          found=$(git grep -n 'allow(clippy::too_many_lines)' -- ':(glob)crates/**/*.rs' | grep -c .) || found=0
+          if [ "$found" -gt "$budget" ]; then
+            echo "::error::$found #[allow(clippy::too_many_lines)] against a budget of $budget; split the function instead of allowing it"
+            git grep -n 'allow(clippy::too_many_lines)' -- ':(glob)crates/**/*.rs'
+            exit 1
+          fi
+          echo "ok: $found #[allow(clippy::too_many_lines)], budget $budget"
+
+  clippy:
+    name: clippy (-D warnings)
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy
+      # Clippy clean across every target and feature. The workspace lint table also denies unwrap and
+      # expect outside tests and forbids unsafe, so this job enforces both.
+      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      # And the default features: `postgres-tests` compiles the test support modules in, so a build
+      # without it is a different crate that nothing else lints.
+      - run: cargo clippy --all-targets --locked -- -D warnings
+
+  test:
+    name: test
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    # The storage tests run against a real Postgres, never a mock: the schema, the migrations and every
+    # query are part of what is under test.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: siphon_sbc
+          POSTGRES_PASSWORD: siphon-sbc-test
+          POSTGRES_DB: postgres
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U siphon_sbc"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      # Integration tests are not #[ignore]d, so they run here too. --no-fail-fast so one failing suite
+      # does not hide the others; --locked keeps the build reproducible against the committed lockfile.
+      - name: Tests (every suite, Postgres included)
+        run: cargo test --workspace --all-features --locked --no-fail-fast
+        env:
+          SIPHON_SBC_TEST_DATABASE_URL: postgresql://siphon_sbc:siphon-sbc-test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+      # A gated suite that silently compiled to nothing reports "0 passed" and exits 0. Each crate's
+      # Postgres suite is run on its own here, so its output holds exactly one `test result:` line (cargo
+      # writes suite names to stderr and results to stdout, so in a combined log a result cannot be told
+      # apart from its neighbours), and that line must name a non-zero count.
+      - name: Every Postgres suite ran tests
+        shell: bash
+        env:
+          SIPHON_SBC_TEST_DATABASE_URL: postgresql://siphon_sbc:siphon-sbc-test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+        run: |
+          suites=0
+          for suite in $(git ls-files ':(glob)crates/*/tests/postgres.rs'); do
+            crate=$(basename "$(dirname "$(dirname "$suite")")")
+            output=$(cargo test -p "$crate" --test postgres --all-features --locked 2>/dev/null)
+            passed=$(printf '%s\n' "$output" | awk '/^test result:/ {print $4}')
+            if [ -z "$passed" ] || [ "$passed" -eq 0 ]; then
+              echo "::error::$crate's Postgres suite ran no tests (passed=${passed:-none})"
+              exit 1
+            fi
+            echo "ok: $crate's Postgres suite passed $passed tests"
+            suites=$((suites + 1))
+          done
+          if [ "$suites" -eq 0 ]; then
+            echo "::error::no Postgres suite was found"
+            exit 1
+          fi
+
+  docs:
+    name: doc
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - run: cargo doc --workspace --no-deps --all-features --locked
+
+  # Every other job builds with the current stable compiler, so nothing says whether `rust-version` in
+  # Cargo.toml is true. This builds with exactly the declared version, read from Cargo.toml so the two
+  # cannot drift. RUSTUP_TOOLCHAIN outranks rust-toolchain.toml, which pins `stable`.
+  minimum-rust:
+    name: minimum rust
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Read rust-version from Cargo.toml
+        id: declared
+        run: |
+          version="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # master
+        with:
+          toolchain: ${{ steps.declared.outputs.version }}
+      - run: cargo check --workspace --all-features --locked
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.declared.outputs.version }}
+
+  deny:
+    name: cargo-deny (bans, licenses, sources)
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      # The deterministic half of cargo-deny: a pure function of the dependency graph, so its verdict
+      # only moves when a PR moves the graph. Advisories live in audit.yml.
+      - name: Install cargo-deny (pinned)
+        run: cargo install cargo-deny --version 0.19.9 --locked
+      - run: cargo deny --all-features check --config deny.toml bans licenses sources
+
+  # RustSec advisories on a pull request, informational. Deliberately NOT in the `ci` rollup: an advisory
+  # can be filed against a dependency no PR touched, and that must never fail "CI passed" on unrelated
+  # code. It still runs on every PR, so a PR that adds a vulnerable dependency shows a red check.
+  advisories:
+    name: cargo-deny advisories (informational)
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install cargo-deny (pinned)
+        run: cargo install cargo-deny --version 0.19.9 --locked
+      - run: cargo deny --all-features check --config deny.toml advisories
+
+  # A bill of materials for what ships: the crate graph.
+  sbom:
+    name: SBOM (SPDX + CycloneDX)
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      # Pinned like cargo-deny: the component list a scanner ingests should not change because a tool
+      # shipped a new version overnight.
+      - name: Install cargo-sbom (pinned)
+        run: cargo install cargo-sbom --version 0.10.0 --locked
+      - name: Crate graph as SPDX
+        run: cargo sbom --output-format spdx_json_2_3 > siphon-sbc.spdx.json
+      - name: Crate graph as CycloneDX
+        run: cargo sbom --output-format cyclone_dx_json_1_4 > siphon-sbc.cdx.json
+      - name: Upload the bill of materials
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sbom
+          path: |
+            siphon-sbc.spdx.json
+            siphon-sbc.cdx.json
+
+  ci:
+    name: CI passed
+    if: always()
+    needs: [fmt, file-size, clippy, test, docs, minimum-rust, deny, sbom]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    steps:
+      - name: All jobs succeeded
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "true" ]; then
+            echo "::error::one or more CI jobs did not succeed"
+            exit 1
+          fi
