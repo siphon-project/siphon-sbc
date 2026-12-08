@@ -25,3 +25,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its schema is this release's), with errors as `{"error": {"code", "message"}}`.
 - Longest-prefix lookup over validated E.164 digit prefixes, the key every rate deck and routing plan
   is looked up by.
+- The least-cost routing decision in `siphon-sbc-routing`: integer micro-unit money, rates with
+  billing increments, dated rate decks (a future-only prefix does not shadow a shorter one), and
+  `decide` with least-cost, priority and weighted ordering, a per-minute margin guard and
+  per-carrier drop reasons. Refusals carry a Q.850 cause and its RFC 3398 SIP status (a call with no
+  profitable route is cause 41, 503).

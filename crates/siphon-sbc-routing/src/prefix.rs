@@ -114,6 +114,11 @@ impl<T> PrefixTable<T> {
         self.rows.insert(prefix, value)
     }
 
+    /// The value stored for exactly `prefix`, for updating it in place.
+    pub fn get_mut(&mut self, prefix: &Prefix) -> Option<&mut T> {
+        self.rows.get_mut(prefix)
+    }
+
     /// How many prefixes the table holds.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -160,6 +165,17 @@ mod tests {
             table.insert(Prefix::new(digits).unwrap(), *value);
         }
         table
+    }
+
+    #[test]
+    fn get_mut_updates_only_the_exact_prefix() {
+        let mut table = table(&[("31", "country"), ("316", "mobile")]);
+        let exact = Prefix::new("316").unwrap();
+        *table.get_mut(&exact).unwrap() = "changed";
+        assert_eq!(table.longest_match("31612").unwrap().unwrap().1, &"changed");
+        assert_eq!(table.longest_match("31201").unwrap().unwrap().1, &"country");
+        // Positive control above; a prefix that is only a longer or shorter relative is absent.
+        assert!(table.get_mut(&Prefix::new("3161").unwrap()).is_none());
     }
 
     #[test]
